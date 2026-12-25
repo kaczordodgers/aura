@@ -805,6 +805,7 @@ enum fw_version firmware_os_components(void);
 #pragma once
 #include "types.h"
 void *heapblock_alloc_aligned(size_t size, size_t align);
+uintptr_t heapblock_limit(void);
 """,
     "kboot.h": r"""
 #pragma once
@@ -918,6 +919,11 @@ void *heapblock_alloc_aligned(size_t size, size_t align)
     assert(base + pos + size <= (uintptr_t)aligned_heap + sizeof(aligned_heap));
     heap_off = pos + size;
     return (void *)(base + pos);
+}
+
+uintptr_t heapblock_limit(void)
+{
+    return 0;
 }
 
 int adt_path_offset(const void *a, const char *p) { (void)a; (void)p; return -1; }

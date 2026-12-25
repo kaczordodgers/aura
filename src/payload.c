@@ -117,10 +117,33 @@ static enum secboot_verdict payload_source_verdict(const void *p, size_t len)
     return secboot_payload_verdict(p, len);
 }
 
+static bool decompress_dest_cap(void *dest, uint32_t *cap_out)
+{
+    size_t cap = 1UL << 30; // 1 GiB should be enough hopefully
+    uintptr_t limit = heapblock_limit();
+
+    if (limit) {
+        if ((uintptr_t)dest >= limit) {
+            printf("No heap room for decompression at %p (limit 0x%lx)\n", dest,
+                   (unsigned long)limit);
+            return false;
+        }
+        size_t avail = limit - (uintptr_t)dest;
+        if (avail < cap)
+            cap = avail;
+    }
+
+    *cap_out = (uint32_t)cap;
+    return true;
+}
+
 static void finalize_uncompression(void *dest, size_t dest_len, enum secboot_verdict verdict)
 {
     // Actually reserve the space. malloc is safe after this, but...
     assert(dest == heapblock_alloc_aligned(dest_len, KERNEL_ALIGN));
+
+    if (!dest_len)
+        return;
 
     enum secboot_verdict prev_verdict = stream_verdict;
     stream_verdict = verdict;
@@ -154,11 +177,15 @@ static void *decompress_gz(void *p, size_t size)
         return NULL;
     }
 
-    unsigned int source_len = size, dest_len = 1 << 30; // 1 GiB should be enough hopefully
-
     // Start at the end of the heap area, no allocation yet. The following code must not use
     // malloc or heapblock, until finalize_uncompression is called.
     void *dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+
+    uint32_t dest_cap = 0;
+    if (!decompress_dest_cap(dest, &dest_cap))
+        return NULL;
+
+    unsigned int source_len = size, dest_len = dest_cap;
 
     printf("Uncompressing... ");
     int ret = tinf_gzip_uncompress(dest, &dest_len, p, &source_len);
@@ -182,11 +209,13 @@ static void *decompress_xz(void *p, size_t size)
         return NULL;
     }
 
-    uint32_t source_len = size, dest_len = 1 << 30; // 1 GiB should be enough hopefully
-
     // Start at the end of the heap area, no allocation yet. The following code must not use
     // malloc or heapblock, until finalize_uncompression is called.
     void *dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+
+    uint32_t source_len = size, dest_len = 0;
+    if (!decompress_dest_cap(dest, &dest_len))
+        return NULL;
 
     printf("Uncompressing... ");
     int ret = XzDecode(p, &source_len, dest, &dest_len);

@@ -77,6 +77,7 @@ enum fw_version firmware_os_components(void);
 #pragma once
 #include "types.h"
 void *heapblock_alloc_aligned(size_t size, size_t align);
+uintptr_t heapblock_limit(void);
 """,
     "kboot.h": """
 #pragma once
@@ -233,8 +234,17 @@ struct next_stage_s next_stage = {0};
 
 static int gz_calls;
 static unsigned int gz_last_source_len;
+static unsigned int gz_last_dest_len;
+static int gz_stub_ret = TINF_DATA_ERROR;
+static unsigned int gz_stub_out_len;
+static unsigned int gz_stub_src_len;
 static int xz_calls;
 static uint32_t xz_last_source_len;
+static uint32_t xz_last_dest_len;
+static bool xz_stub_ret = false;
+static uint32_t xz_stub_out_len;
+static uint32_t xz_stub_src_len;
+static uintptr_t test_heap_limit;
 static int initrd_calls;
 static void *initrd_last_start;
 static size_t initrd_last_size;
@@ -249,6 +259,11 @@ void *heapblock_alloc_aligned(size_t size, size_t align)
     assert(pos + size <= sizeof(aligned_heap));
     heap_off = pos + size;
     return aligned_heap + pos;
+}
+
+uintptr_t heapblock_limit(void)
+{
+    return test_heap_limit;
 }
 
 const char *adt_getprop(void *a, int node, const char *name, u32 *len)
@@ -323,21 +338,29 @@ int tinf_gzip_uncompress(void *dest, unsigned int *dest_len,
                          const void *source, unsigned int *source_len)
 {
     (void)dest;
-    (void)dest_len;
     (void)source;
     gz_calls++;
     gz_last_source_len = *source_len;
-    return TINF_DATA_ERROR;
+    gz_last_dest_len = *dest_len;
+    if (gz_stub_ret == TINF_OK) {
+        *dest_len = gz_stub_out_len;
+        *source_len = gz_stub_src_len;
+    }
+    return gz_stub_ret;
 }
 
 bool XzDecode(uint8_t *in, uint32_t *in_size, uint8_t *out, uint32_t *out_size)
 {
     (void)in;
     (void)out;
-    (void)out_size;
     xz_calls++;
     xz_last_source_len = *in_size;
-    return false;
+    xz_last_dest_len = *out_size;
+    if (xz_stub_ret) {
+        *out_size = xz_stub_out_len;
+        *in_size = xz_stub_src_len;
+    }
+    return xz_stub_ret;
 }
 
 #include PAYLOAD_C_PATH
@@ -356,8 +379,18 @@ static void reset_state(void)
     config_seen = false;
     gz_calls = 0;
     gz_last_source_len = 0;
+    gz_last_dest_len = 0;
+    gz_stub_ret = TINF_DATA_ERROR;
+    gz_stub_out_len = 0;
+    gz_stub_src_len = 0;
     xz_calls = 0;
     xz_last_source_len = 0;
+    xz_last_dest_len = 0;
+    xz_stub_ret = false;
+    xz_stub_out_len = 0;
+    xz_stub_src_len = 0;
+    test_heap_limit = 0;
+    chosen_cnt = 0;
     initrd_calls = 0;
     initrd_last_start = NULL;
     initrd_last_size = 0;
@@ -642,6 +675,93 @@ static int test_sig_initramfs_logo_and_var_bounds(void)
     return 0;
 }
 
+static int test_decompress_empty_output_no_oob(void)
+{
+    /*
+     * A valid 0-byte decompressed gzip or XZ stream must not call load_one_payload(dest, 0),
+     * where size == 0 selects the unbounded inline-stream path and reads stale heap bytes.
+     */
+    static const char stale[] = "chosen.stale=injected\n";
+
+    /* 1. Empty gzip output: stale bytes sitting at dest must not be parsed. */
+    reset_state();
+    u8 *dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+    memcpy(dest, stale, sizeof(stale));
+    u8 gz_in[20] = {0x1f, 0x8b, 0x08};
+    gz_stub_ret = TINF_OK;
+    gz_stub_out_len = 0;
+    gz_stub_src_len = sizeof(gz_in);
+    void *next = load_one_payload(gz_in, sizeof(gz_in));
+    if (next != gz_in + sizeof(gz_in) || chosen_cnt != 0 || config_seen || fdt_check_calls != 0) {
+        fprintf(stderr, "empty gz scanned stale heap: next=%p chosen=%zu seen=%d fdt=%d\n",
+                next, chosen_cnt, config_seen, fdt_check_calls);
+        return 1;
+    }
+
+    /* 2. Empty XZ output: same guard. */
+    reset_state();
+    dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+    memcpy(dest, stale, sizeof(stale));
+    u8 xz_in[32] = {0xfd, '7', 'z', 'X', 'Z', 0x00};
+    xz_stub_ret = true;
+    xz_stub_out_len = 0;
+    xz_stub_src_len = sizeof(xz_in);
+    next = load_one_payload(xz_in, sizeof(xz_in));
+    if (next != xz_in + sizeof(xz_in) || chosen_cnt != 0 || config_seen || fdt_check_calls != 0) {
+        fprintf(stderr, "empty xz scanned stale heap: next=%p chosen=%zu seen=%d fdt=%d\n",
+                next, chosen_cnt, config_seen, fdt_check_calls);
+        return 1;
+    }
+    return 0;
+}
+
+static int test_decompress_respects_heap_limit(void)
+{
+    u8 gz_in[20] = {0x1f, 0x8b, 0x08};
+    u8 xz_in[32] = {0xfd, '7', 'z', 'X', 'Z', 0x00};
+
+    /* 1. Bounded heap: dest_len passed to decompressors must be capped to limit - dest. */
+    reset_state();
+    u8 *dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+    test_heap_limit = (uintptr_t)dest + 4096;
+    load_one_payload(gz_in, sizeof(gz_in));
+    if (gz_calls != 1 || gz_last_dest_len != 4096) {
+        fprintf(stderr, "gz ignored heapblock_limit: calls=%d dest_len=%u (want 4096)\n",
+                gz_calls, gz_last_dest_len);
+        return 1;
+    }
+    load_one_payload(xz_in, sizeof(xz_in));
+    if (xz_calls != 1 || xz_last_dest_len != 4096) {
+        fprintf(stderr, "xz ignored heapblock_limit: calls=%d dest_len=%u (want 4096)\n",
+                xz_calls, xz_last_dest_len);
+        return 1;
+    }
+
+    /* 2. Zero room left at heap_limit: refuse before calling the decompressor. */
+    reset_state();
+    dest = heapblock_alloc_aligned(0, KERNEL_ALIGN);
+    test_heap_limit = (uintptr_t)dest;
+    if (load_one_payload(gz_in, sizeof(gz_in)) != NULL || gz_calls != 0) {
+        fprintf(stderr, "gz ran with zero heap room: calls=%d\n", gz_calls);
+        return 1;
+    }
+    if (load_one_payload(xz_in, sizeof(xz_in)) != NULL || xz_calls != 0) {
+        fprintf(stderr, "xz ran with zero heap room: calls=%d\n", xz_calls);
+        return 1;
+    }
+
+    /* 3. Unbounded heap (limit == 0): keep the 1 GiB cap. */
+    reset_state();
+    load_one_payload(gz_in, sizeof(gz_in));
+    load_one_payload(xz_in, sizeof(xz_in));
+    if (gz_last_dest_len != (1U << 30) || xz_last_dest_len != (1U << 30)) {
+        fprintf(stderr, "unbounded dest_len changed: gz=%u xz=%u\n",
+                gz_last_dest_len, xz_last_dest_len);
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -656,6 +776,10 @@ int main(int argc, char **argv)
         return test_decompress_size_truncation();
     if (!strcmp(argv[1], "sig_initramfs_logo_and_var_bounds"))
         return test_sig_initramfs_logo_and_var_bounds();
+    if (!strcmp(argv[1], "decompress_empty_output_no_oob"))
+        return test_decompress_empty_output_no_oob();
+    if (!strcmp(argv[1], "decompress_respects_heap_limit"))
+        return test_decompress_respects_heap_limit();
     return 2;
 }
 """
@@ -714,6 +838,8 @@ def payload_bounds_bin(tmp_path_factory):
         "kernel_invalid_header",
         "decompress_size_truncation",
         "sig_initramfs_logo_and_var_bounds",
+        "decompress_empty_output_no_oob",
+        "decompress_respects_heap_limit",
     ],
 )
 def test_payload_bounds(payload_bounds_bin, case):
