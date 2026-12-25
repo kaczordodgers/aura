@@ -8954,9 +8954,10 @@ static int dt_t8140_recheck_display(void)
     } else if (status && !strcmp(status, "okay") &&
                (pmgr_power_is_on(0, "DISPEXT0_CPU") != 1 ||
                 !dt_t8140_validate_dcp_asc("/arm-io/dcpext", "dcpext", ASC_INHERITED_IDLE))) {
-        /* The internal panel does not depend on the external DCP. */
+        /* The internal panel does not depend on the external DCP. kboot_boot() has packed the
+         * tree: reopen it into its spare capacity for the status edits. */
         printf("kboot: DCPEXT changed state before handoff; disabling it\n");
-        if (dt_t8140_disable_dcpext())
+        if (fdt_open_into(dt, dt, dt_bufsize) || dt_t8140_disable_dcpext())
             return -1;
         if (dt_t8140_audit_display_iommus()) {
             printf(

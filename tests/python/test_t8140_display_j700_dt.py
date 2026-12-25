@@ -534,6 +534,17 @@ static void setup(const char *dtb_path)
         };
     asc_state[1].status = 0x6e;
 }
+/* kboot_boot() packs the tree before the recheck, and hands it on packed. */
+static int recheck_packed(void)
+{
+    assert(fdt_pack(dt) == 0);
+    int ret = dt_t8140_recheck_display();
+    if (ret)
+        return ret;
+    assert(fdt_totalsize(dt) == fdt_off_dt_strings(dt) + fdt_size_dt_strings(dt));
+    /* The scenarios go on editing the tree. */
+    return fdt_open_into(dt, dt, dt_bufsize);
+}
 static void expect_internal_only(void)
 {
     expect(DCP, "okay");
@@ -583,7 +594,7 @@ static void check_firmware_rollback(const char *dtb, bool seeded)
     fail_ext_compat = true;
     assert(dt_set_display_t8140() == 0);
     assert(!fail_ext_compat && preflight() == 2);
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect(DCP "/panel", "okay");
     expect(DCP "/piodma", "okay");
     expect_internal_only();
@@ -608,7 +619,7 @@ int main(int argc, char **argv)
     /* An idle external DCP is published with its complete dependency group. */
     setup(dtb);
     assert(dt_set_display_t8140() == 0);
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     static const char *const enabled[] = {
         DCP, DCP_DART, DISP_DART, DISPLAY, DCPEXT, EXT_DART, DISPEXT_DART, EXT_MBOX, ROUTE,
     };
@@ -712,7 +723,7 @@ int main(int argc, char **argv)
     setup(dtb);
     assert(dt_set_display_t8140() == 0);
     asc_state[1].status = 0x6d;
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect_internal_only();
     printf("PASS external recheck withdrawal\n");
 
@@ -727,7 +738,7 @@ int main(int argc, char **argv)
     setup(dtb);
     assert(dt_set_display_t8140() == 0);
     asc_state[0].status = 0x6f;
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect_withdrawn();
     printf("PASS internal recheck withdrawal\n");
 
@@ -754,7 +765,7 @@ int main(int argc, char **argv)
     assert(dt_set_display_t8140() == 0);
     assert(fdt_delprop(dt, off(DISP_DART), "apple,firmware-root-handoff") == 0);
     asc_state[1].status = 0x6d;
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect_withdrawn();
     printf("PASS recheck audit\n");
 
@@ -977,7 +988,7 @@ int main(int argc, char **argv)
     setup(dtb);
     seg_layout_272 = true;
     assert(dt_set_display_t8140() == 0);
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect(DCP, "okay");
     expect(DCPEXT, "okay");
     assert(live_claim() && preflight() == 0x100);
@@ -1049,7 +1060,7 @@ int main(int argc, char **argv)
     printf("PASS internal proxy rejects aliases, sharing, invalid names, swapped slots and cells\n");
 
     asc_state[0].status = 0x6f;
-    assert(dt_t8140_recheck_display() == 0);
+    assert(recheck_packed() == 0);
     expect_withdrawn();
     expect(proxy, "disabled");
     printf("PASS secure-rtbuddy-proxy mailbox accepted on refusal\n");
