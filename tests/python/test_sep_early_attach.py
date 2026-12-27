@@ -407,9 +407,10 @@ def stage2(tmp_path_factory):
         definition(kboot, "static int dt_set_sep(void)"),
         mock, fixture, HARNESS.replace("CHOSEN_UUID", uuid)])
     (tmp / "stage2.c").write_text(code)
+    # aura prints u64 as long. On macOS the host's uint64_t is long long: same size, other name.
     build = subprocess.run(
         host_cc() + ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                     "-Wno-pointer-to-int-cast", "-fsanitize=address,undefined",
+                     "-Wno-pointer-to-int-cast", "-Wno-format", "-fsanitize=address,undefined",
                      "-fno-sanitize-recover=undefined", "-DSEP_CSR_HOST", "-DESP_STAGE2",
                      "-DAURA_XTEXT=", f"-I{REPO / 'src'}", str(tmp / "stage2.c"),
                      str(REPO / "src/sep_xarm.c")] +

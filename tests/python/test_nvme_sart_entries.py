@@ -33,7 +33,9 @@ HARNESS = r'''
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
-typedef uint64_t u64;
+/* Match aura's aarch64 target, not the host libc's uint64_t alias. */
+typedef unsigned long u64;
+_Static_assert(sizeof(u64) == 8, "the aura host fixture requires an LP64 host");
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define min(a, b) ((a) < (b) ? (a) : (b))

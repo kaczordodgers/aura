@@ -66,10 +66,13 @@ def reader(tmp_path_factory):
     # Everything but the stub of the inflater: that one is the real code here.
     stubs = HARNESS_C.split("int tinf_gzip_uncompress(")[0].replace("4 << 20", "HEAP_SIZE")
     xz = "bool XzDecode(uint8_t *a, uint32_t *b, uint8_t *c, uint32_t *d) { return false; }\n"
-    # payload.c includes its headers relative to src/
+    # payload.c includes its headers relative to src/ (drop ELF-only .data section on macOS host)
     payload = path / "src/payload.c"
     payload.parent.mkdir(exist_ok=True)
-    payload.write_text((ROOT / "src/payload.c").read_text())
+    payload_src = (ROOT / "src/payload.c").read_text()
+    if sys.platform == "darwin":
+        payload_src = payload_src.replace(' __attribute__((section(".data")))', "")
+    payload.write_text(payload_src)
     source = path / "reader.c"
     source.write_text(stubs + xz + MAIN_C)
     binary = path / "reader"
